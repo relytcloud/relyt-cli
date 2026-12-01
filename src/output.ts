@@ -22,3 +22,9 @@ export function table(headers: string[], rows: string[][]): string {
       .trimEnd();
   return [fmt(headers), ...rows.map(fmt)].join("\n");
 }
+
+/** A non-fatal notice on stderr: prose, or one JSON line `{"warning": {...}}` with --json. */
+export function warn(ctx: Context, json: boolean, message: string, extra: Record<string, unknown> = {}): void {
+  if (json) ctx.stderr(JSON.stringify({ warning: { message, ...extra } }) + "\n");
+  else eprintln(ctx, message);
+}
