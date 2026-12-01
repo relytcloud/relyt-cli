@@ -37,6 +37,8 @@ Every command accepts `--help`, `--json` and `--api-url <url>`. `relyt --version
 | `relyt connection-string [--project <id>] [--role <name>] [--database <name>] [--pooled] --yes` | Sets a new role password and prints a connection string |
 | `relyt env pull [--project <id>] [--file .env] [--role <name>] [--database <name>] --yes` | Sets a new role password and writes `DATABASE_URL` / `DATABASE_URL_DIRECT` to `.env` |
 | `relyt init [--client claude-code,cursor,codex] [--mcp-url <url>] [--api-key-header] [--force]` | Configures the Relyt MCP server for AI coding tools |
+| `relyt new [--region <id>] [--file .env] [--source <name>] [--force]` | Creates a temporary database without an account (for AI agents) |
+| `relyt claim [--project <id>] [--no-open] [--timeout <duration>]` | Claims a database made by `relyt new` into your organization |
 
 ### `login` / `logout`
 
@@ -127,10 +129,61 @@ reported) unless you pass `--force`. Running `init` twice changes nothing. The M
 the API URL (`https://relyt.one/api/v1` uses `https://mcp.relyt.one/mcp`); for any other API URL pass
 `--mcp-url`.
 
+### `new` (no account needed)
+
+```sh
+npx relyt new            # writes ./.env
+npx relyt new --json     # also prints the connection strings
+```
+
+Creates an anonymous Postgres database, meant for AI agents and quick experiments: no sign-up and no
+API key. The command solves the small proof-of-work challenge the API asks for, waits until the
+database is ready and writes these variables to the `.env` file (other lines are kept):
+
+| Variable | Value |
+| --- | --- |
+| `DATABASE_URL` | Connection string through the pooler (direct when there is no pooler) |
+| `DATABASE_URL_DIRECT` | Direct connection string |
+| `RELYT_PROJECT_ID` | The project id (`obj-...`) |
+| `RELYT_CLAIM_URL` | Link to claim the database; valid for about 15 minutes |
+| `RELYT_EXPIRES_AT` | When the database is deleted unless it is claimed |
+
+An existing `DATABASE_URL` in the file is only replaced with `--force`. The identity that owns the
+database is stored in `agent.json` in the config directory (mode 0600), never in `.env`. Creation is
+rate-limited per network; when the API answers 429 or 503 the CLI tells you how long to wait.
+
+### `claim`
+
+```sh
+relyt claim
+```
+
+Makes a new claim link, opens it in your browser (`--no-open` to skip) and waits until you have
+signed in and confirmed the claim in the Relyt console. The database then belongs to the organization
+you chose and no longer expires, and the local agent identity is removed. Claiming rotates the owner
+password, so afterwards run:
+
+```sh
+relyt login
+relyt env pull --yes
+```
+
+With `--json`, the claim link is printed on stderr as a JSON line
+`{"event": "claim_link", "claimUrl": ..., "userCode": ..., "expiresIn": ...}` and the final result on
+stdout.
+
+### `env pull` for an unclaimed database
+
+In a directory created by `relyt new`, `env pull` refreshes `DATABASE_URL` and `DATABASE_URL_DIRECT`
+with the database's agent identity: no API key, no password rotation and no `--yes` needed. Once the
+database has been claimed, `env pull` switches to the API-key flow described above (and asks you to
+`relyt login` if there is no key).
+
 ## Machine-readable output
 
-With `--json`, each command prints one JSON document on stdout. Notices are printed on stderr as JSON
-lines (`{"warning": {"code": ..., "message": ...}}`), and errors as
+With `--json`, each command prints one JSON document on stdout. Everything on stderr is JSON lines:
+notices (`{"warning": {"code": ..., "message": ...}}`), events such as `claim_link`, and on failure the
+error as the last line:
 
 ```json
 { "error": { "code": "NOT_LOGGED_IN", "message": "Not logged in", "status": 401 } }
@@ -150,9 +203,10 @@ or a missing `--yes`).
 | Config directory | `$XDG_CONFIG_HOME/relyt` or `~/.config/relyt`; `%APPDATA%\relyt` on Windows | `RELYT_CONFIG_DIR` |
 
 The API key is stored in `credentials.json` in the config directory, with mode 0600 in a 0700
-directory. Requests send it in the `x-api-key` header. The CLI never writes through a symbolic link:
-if `.env`, `.mcp.json`, `.cursor/mcp.json`, the Codex `config.toml` or a file in the config directory
-is a symlink, the command stops with an error.
+directory. Requests send it in the `x-api-key` header. Identities of databases created with
+`relyt new` are stored next to it in `agent.json` (mode 0600) until the database is claimed. The CLI
+never writes through a symbolic link: if `.env`, `.mcp.json`, `.cursor/mcp.json`, the Codex
+`config.toml` or a file in the config directory is a symlink, the command stops with an error.
 
 ## Development
 
