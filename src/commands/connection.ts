@@ -1,11 +1,12 @@
 import { type ApiClient, type Compute, enc } from "../api/client.js";
 import { bool, str, type Command, type OptionValues } from "../command.js";
 import type { Context } from "../context.js";
-import { writeDotenv } from "../dotenv.js";
+import { writeDatabaseUrls } from "../dotenv.js";
 import { CliError, UsageError } from "../errors.js";
 import { assertWritable } from "../fsutil.js";
 import { eprintln, printJson, println, warn } from "../output.js";
 import { connectionString, DEFAULT_DATABASE, DEFAULT_ROLE, generatePassword } from "../password.js";
+import { agentEnvPull } from "./agent.js";
 import { authedClient, envFilePath, interactive, isJson, OPT, primaryCompute, resolveProjectId } from "./common.js";
 
 const ROTATION_NOTE =
@@ -123,14 +124,6 @@ export const connectionStringCommand: Command = {
   },
 };
 
-/** Write DATABASE_URL (pooled when available) and DATABASE_URL_DIRECT to the .env file. */
-export function writeDatabaseUrls(path: string, direct: string, pooled: string | null | undefined) {
-  return writeDotenv(path, [
-    ["DATABASE_URL", pooled || direct],
-    ["DATABASE_URL_DIRECT", direct],
-  ]);
-}
-
 /** Write the URLs after the password was changed; if that fails, print them so the password is not lost. */
 function writeAfterRotation(ctx: Context, json: boolean, path: string, r: RotatedCredentials): boolean {
   try {
@@ -150,13 +143,6 @@ function writeAfterRotation(ctx: Context, json: boolean, path: string, r: Rotate
   }
 }
 
-export interface EnvPullHooks {
-  /** Tried first; returns true when it handled the command (agent projects, added in a later version). */
-  before?: (ctx: Context, values: OptionValues) => Promise<boolean>;
-}
-
-export const envPullHooks: EnvPullHooks = {};
-
 export const envPull: Command = {
   name: "env pull",
   summary: "Rotate a role password and write DATABASE_URL to .env",
@@ -166,10 +152,12 @@ export const envPull: Command = {
     "compute has one) and DATABASE_URL_DIRECT to the .env file. Other lines are kept; a new file is",
     "created readable only by you. WARNING: the previous password stops working. Requires --yes.",
     "The project defaults to RELYT_PROJECT_ID in the .env file, else the only project.",
+    "For a database created with `relyt new` on this machine and not claimed yet, the connection",
+    "strings are fetched with its agent identity instead: no API key, no rotation, no --yes needed.",
   ].join("\n"),
   options: { ...rotationOptions, file: OPT.file },
   async run(ctx, { values }) {
-    if (envPullHooks.before && (await envPullHooks.before(ctx, values))) return;
+    if (await agentEnvPull(ctx, values)) return;
     const api = authedClient(ctx, values);
     const path = envFilePath(ctx, values);
     const r = await rotateCredentials(ctx, api, values, { preflight: () => assertWritable(path) });

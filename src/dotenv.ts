@@ -93,3 +93,11 @@ export function writeDotenv(path: string, updates: Array<[string, string]>): { c
   writeFileSync(path, merged);
   return { created: false };
 }
+
+/** Write DATABASE_URL (pooled when available) and DATABASE_URL_DIRECT to a .env file. */
+export function writeDatabaseUrls(path: string, direct: string, pooled: string | null | undefined) {
+  return writeDotenv(path, [
+    ["DATABASE_URL", pooled || direct],
+    ["DATABASE_URL_DIRECT", direct],
+  ]);
+}
