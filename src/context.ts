@@ -71,15 +71,27 @@ function promptHidden(question: string): Promise<string> {
   });
 }
 
-function openInBrowser(url: string, platform: NodeJS.Platform): void {
+/** The command that opens an http(s) URL in the default browser, or undefined for any other URL. */
+export function browserCommand(url: string, platform: NodeJS.Platform): [string, string[]] | undefined {
+  let parsed: URL;
   try {
-    const [cmd, args] =
-      platform === "darwin"
-        ? ["open", [url]]
-        : platform === "win32"
-          ? ["cmd", ["/c", "start", "", url]]
-          : ["xdg-open", [url]];
-    const child = spawn(cmd, args as string[], { stdio: "ignore", detached: true });
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return undefined;
+  const href = parsed.href;
+  if (platform === "darwin") return ["open", [href]];
+  // rundll32 receives the URL as one argument; nothing re-parses it the way cmd /c start would.
+  if (platform === "win32") return ["rundll32", ["url.dll,FileProtocolHandler", href]];
+  return ["xdg-open", [href]];
+}
+
+function openInBrowser(url: string, platform: NodeJS.Platform): void {
+  const command = browserCommand(url, platform);
+  if (!command) return;
+  try {
+    const child = spawn(command[0], command[1], { stdio: "ignore", detached: true, shell: false });
     child.on("error", () => {});
     child.unref();
   } catch {
