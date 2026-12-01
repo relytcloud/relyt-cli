@@ -1,0 +1,2463 @@
+openapi: 3.0.3
+info:
+  title: Relyt One Open API
+  description: |
+    Manage Relyt One organizations, projects, branches and computes, and your own API keys.
+
+    Authentication: every request carries an API key, either in the `x-api-key` header or as
+    `Authorization: Bearer <api key>`. Create keys in the console or with `POST /user/api-keys`.
+
+    Identifiers: path parameters named `{id}` / `{computeId}` take the `id` values returned by this
+    API (for example `org-...`, `obj-...`, `relyt-...`). Branch endpoints are the exception: branch
+    responses carry both an internal `id` and a `slug` (`br-...`); branch paths take the `slug`.
+
+    Errors are JSON objects with an `error` message. A resource that does not exist and a resource
+    you cannot access both answer 404.
+
+    API key limits: a key can be bound to one organization, be read-only, and expire.
+    - A key bound to an organization sees only that organization: other organizations and their
+      projects and branches answer exactly like resources you cannot access (404, or missing from lists).
+    - A read-only key may call `GET` operations and the read-only `POST` operations (compute metrics,
+      LLM proxy requests). Every other operation answers 403 with `code: API_KEY_READ_ONLY`, before
+      any access check.
+    - An expired key is refused like a deleted one (401).
+
+    Agent endpoints (`/agent/*`) are the exception: no API key. AI agents create an anonymous database with
+    `POST /agent/identity`, exchange the identity assertion for a short-lived access token and send that token
+    as `Authorization: Bearer`. Their errors are `{ "error": { "code", "message" } }`.
+  version: 1.2.0
+  contact:
+    name: Relyt Team
+    email: support@relyt.com
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+
+servers:
+  - url: https://relyt.one/api/v1
+    description: Production Environment
+
+security:
+  - ApiKeyAuth: []
+  - BearerAuth: []
+
+paths:
+  /organizations:
+    get:
+      tags:
+        - Organizations
+      summary: List Organizations
+      description: List the organizations you are a member of, oldest first, with their members and non-deleted projects.
+      responses:
+        '200':
+          description: Organizations
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Organization'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /organizations/{id}:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      tags:
+        - Organizations
+      summary: Get Organization
+      description: Get one organization you are a member of, with members, non-deleted projects and counts.
+      responses:
+        '200':
+          description: Organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    patch:
+      tags:
+        - Organizations
+      summary: Rename Organization
+      description: Change the organization name. Requires the owner or admin role; other members get 404.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  description: New organization name. An empty or missing name leaves it unchanged.
+      responses:
+        '200':
+          description: Updated organization (without members and projects)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects:
+    get:
+      tags:
+        - Projects
+      summary: List Projects
+      description: List the non-deleted projects of an organization, newest first. An unknown organization, or one you are not a member of, returns an empty list.
+      parameters:
+        - name: orgId
+          in: query
+          required: true
+          description: Organization `id` as returned by `GET /organizations`
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Projects
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Project'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    post:
+      tags:
+        - Projects
+      summary: Create Project
+      description: |
+        Create a project in an organization you are a member of. The project starts with a primary
+        branch (`main`) and a primary compute; the compute is provisioned asynchronously, so poll
+        `GET /projects/{id}/computes` until its status is `READY`.
+
+        Repeating the same request (same name, region and organization) while the first one is still
+        running returns 202; once it has completed, the original result is returned with 200.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - name
+                - orgId
+                - region
+                - password
+              properties:
+                name:
+                  type: string
+                  description: Project name
+                orgId:
+                  type: string
+                  description: Organization `id` as returned by `GET /organizations`
+                region:
+                  type: string
+                  description: Region `id` from `GET /regions`
+                password:
+                  type: string
+                  format: password
+                  minLength: 1
+                  maxLength: 1024
+                  description: >-
+                    Password for the project's initial database owner role: a non-empty string of at most
+                    1024 bytes (UTF-8). Any characters are allowed, including quotes, spaces and backslashes.
+                    A non-string, empty or longer value is rejected with 400 `INVALID_PASSWORD` before the
+                    project is created.
+      responses:
+        '201':
+          description: Project created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedProject'
+        '200':
+          description: Same request already completed; the original result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedProject'
+        '202':
+          description: Same request is still being processed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Processing'
+        '400':
+          description: orgId missing, or `password` invalid (`INVALID_PASSWORD`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Project limit of your plan reached
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags:
+        - Projects
+      summary: Get Project
+      description: Get a non-deleted project with its branches and computes, including compute status, host and usage.
+      responses:
+        '200':
+          description: Project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    patch:
+      tags:
+        - Projects
+      summary: Update Project
+      description: Rename a project and/or set its history retention window. Any member of the organization may update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  description: New project name. An empty or missing name leaves it unchanged.
+                historyRetentionHours:
+                  type: integer
+                  nullable: true
+                  minimum: 0
+                  maximum: 10800
+                  description: |
+                    History retention window **in seconds** despite the field name (0 to 10800, that is
+                    up to 3 hours). `null` clears the setting. Omit the field to leave it unchanged.
+      responses:
+        '200':
+          description: Updated project (without branches)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          description: historyRetentionHours out of range or not a number
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    delete:
+      tags:
+        - Projects
+      summary: Delete Project
+      description: Delete all computes of the project and mark the project, its branches and computes deleted. Requires the owner or admin role; other members get 404.
+      responses:
+        '200':
+          description: Project deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}/branches:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags:
+        - Branches
+      summary: List Branches
+      description: List the non-deleted branches of a project, primary branch first, then newest first. Each branch includes its computes with status, host and usage. A project you cannot access returns an empty list.
+      responses:
+        '200':
+          description: Branches
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Branch'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    post:
+      tags:
+        - Branches
+      summary: Create Branch
+      description: |
+        Create a branch with its own primary compute. Without `parentBranchSlug` the branch starts
+        empty; with it, the branch is created from that parent branch, at `pointInTime` if given.
+        The call waits for the upstream create request and answers 200 with the new branch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - name
+              properties:
+                name:
+                  type: string
+                  description: Branch name, unique among the project's active branches
+                parentBranchSlug:
+                  type: string
+                  description: '`slug` of the parent branch in the same project'
+                pointInTime:
+                  type: string
+                  format: date-time
+                  description: Point in time of the parent branch to branch from (ISO 8601). Only used with parentBranchSlug.
+      responses:
+        '200':
+          description: Branch created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedBranch'
+        '400':
+          description: name missing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Project, parent branch, or the parent branch's primary compute not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: A branch with this name is active or still being created in this project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}/branches/{branchSlug}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/BranchSlug'
+    patch:
+      tags:
+        - Branches
+      summary: Rename Branch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - name
+              properties:
+                name:
+                  type: string
+                  description: New branch name (surrounding whitespace is trimmed)
+      responses:
+        '200':
+          description: Renamed branch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedBranch'
+        '400':
+          description: name missing or blank
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Another branch in this project with this name is active or still being created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    delete:
+      tags:
+        - Branches
+      summary: Delete Branch
+      description: Delete the branch's computes and mark the branch deleted. The primary branch and branches that still have child branches cannot be deleted (400).
+      responses:
+        '200':
+          description: Branch deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+        '400':
+          description: Primary branch, or the branch has child branches (listed in `childBranches`)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  message:
+                    type: string
+                  childBranches:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        slug:
+                          type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}/branches/{branchSlug}/auth/enable:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/BranchSlug'
+    post:
+      tags:
+        - Auth
+      summary: Enable Managed Auth
+      description: |
+        Turn on managed auth for the branch: the console creates the platform roles and the auth schema in the branch
+        database and registers the branch with the auth service. Requires the owner or admin role in the project's
+        organization; anyone else gets the same 404 as an unknown branch.
+        One call can take up to about 60 seconds (the first call on a branch also bootstraps the platform role). When the
+        compute is still waking up or another step is pending, the answer is 202 with `Retry-After`; repeat the same call
+        until it answers 200. A concurrent call for the same branch answers 409 `AUTH_ENABLE_IN_PROGRESS`, also with
+        `Retry-After`. Calling it again on an enabled branch answers 200 with the current state.
+      responses:
+        '200':
+          description: Auth is enabled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    description: '`ready` or `needs_upgrade`'
+                  authUrl:
+                    type: string
+                    description: Base URL of the branch's auth service (`https://<compute>.auth.<domain>`)
+                  jwksUrl:
+                    type: string
+                  betterAuthVersion:
+                    type: string
+                  schemaVersion:
+                    type: integer
+        '202':
+          description: Still provisioning; retry after `Retry-After` seconds
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [provisioning]
+                  code:
+                    type: string
+                    description: 'Why it is not done yet, for example `AUTH_WAKE_TIMEOUT` or `AUTH_ENABLE_BUSY`'
+                  authUrl:
+                    type: string
+                  jwksUrl:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            Not enabled, with the reason in `code` (and a `hint` for the ones you can fix): `AUTH_ENABLE_IN_PROGRESS`
+            (another call is running; retry after `Retry-After`), `AUTH_DELETING`, `AUTH_NO_COMPUTE`, `NEEDS_PROVISIONING`,
+            `AUTH_BOOTSTRAP_UNSUPPORTED` (the compute runs an agent without the platform-role endpoint; restart or upgrade it),
+            `AUTH_ROLE_UNTRUSTED` / `ROLE_UNTRUSTED` / `AUTH_ROLE_SWITCH_FAILED` / `AUTH_EVENT_TRIGGER_UNTRUSTED`
+            (database objects with reserved names that the platform did not create), `AUTH_SCHEMA_CONFLICT`,
+            `AUTH_SCHEMA_INCONSISTENT`, `OWNER_UNREACHABLE`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '502':
+          $ref: '#/components/responses/AuthCredentialUnusable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}/branches/{branchSlug}/auth/config:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/BranchSlug'
+    get:
+      tags:
+        - Auth
+      summary: Get Auth Config
+      description: Current managed auth settings of the branch. Any member of the project's organization can call it. 404 `AUTH_NOT_ENABLED` when auth was never enabled.
+      responses:
+        '200':
+          description: Auth config
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthConfig'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/AuthNotFound'
+        '409':
+          $ref: '#/components/responses/AuthStateConflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags:
+        - Auth
+      summary: Update Auth Config
+      description: |
+        Change one or more settings. Send `expectedClaimsVersion` from the last read; if someone changed the config in
+        the meantime the answer is 409 `AUTH_CONFIG_CONFLICT` with the current `claimsVersion`. Unknown keys are rejected.
+        Every callback URL's origin must be listed in `trustedOrigins`. Requires the owner or admin role in the project's organization; anyone else gets the same 404 as an unknown branch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - expectedClaimsVersion
+              properties:
+                expectedClaimsVersion:
+                  type: integer
+                  description: '`claimsVersion` from the last GET'
+                trustedOrigins:
+                  type: array
+                  items:
+                    type: string
+                  description: Origins allowed to call the auth service from a browser
+                allowedCallbackUrls:
+                  type: array
+                  items:
+                    type: string
+                  description: Exact callback URLs allowed after social sign-in
+                providers:
+                  type: object
+                  description: 'Turn sign-in methods on or off, for example `{"emailPassword": {"enabled": true}, "github": {"enabled": false}}`'
+                  properties:
+                    emailPassword:
+                      $ref: '#/components/schemas/AuthProviderSwitch'
+                    github:
+                      $ref: '#/components/schemas/AuthProviderSwitch'
+                    google:
+                      $ref: '#/components/schemas/AuthProviderSwitch'
+                accessControl:
+                  type: object
+                  description: Custom organization roles as `{statements, roles}`; built-in role names cannot be redefined
+      responses:
+        '200':
+          description: Updated config
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthConfig'
+        '400':
+          description: Invalid body (`AUTH_CONFIG_INVALID` with a JSON `path`, or `AUTH_CONFIG_EMPTY`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/AuthNotFound'
+        '409':
+          description: '`AUTH_CONFIG_CONFLICT` (stale `expectedClaimsVersion`, current value in `claimsVersion`), `AUTH_OAUTH_CREDENTIAL_MISSING` (a social provider enabled without credentials, named in `provider`), a callback URL whose origin is not trusted, a custom role that clashes with an existing database role, or a state conflict as in AuthStateConflict'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '413':
+          description: Body too large
+        '502':
+          $ref: '#/components/responses/AuthCredentialUnusable'
+        '503':
+          $ref: '#/components/responses/AuthTenantUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}/branches/{branchSlug}/auth/disable:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/BranchSlug'
+    post:
+      tags:
+        - Auth
+      summary: Disable Managed Auth
+      description: Stop serving the branch's auth endpoints. Users, sessions and keys stay in the database, so enabling again restores them. Requires the owner or admin role in the project's organization; anyone else gets the same 404 as an unknown branch. Console only, calls made with an API key get 403 `CONSOLE_ONLY`.
+      responses:
+        '200':
+          description: Auth is disabled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+                    enum: [false]
+                  status:
+                    type: string
+                  claimsVersion:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Not available with an API key (`CONSOLE_ONLY`): do this in the Relyt One console. Returned before any access check.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                    enum: [CONSOLE_ONLY]
+        '404':
+          description: Unknown branch, no access, or auth is not enabled (`AUTH_NOT_ENABLED`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '409':
+          description: Auth is being deleted for this branch (`AUTH_DELETING`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}/branches/{branchSlug}/auth/jwks/rotate:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/BranchSlug'
+    post:
+      tags:
+        - Auth
+      summary: Rotate Signing Keys
+      description: Issue a new JWT signing key. The old public key stays in the JWKS for one token lifetime, so tokens already issued keep verifying. Rotations are rate limited. Requires the owner or admin role in the project's organization; anyone else gets the same 404 as an unknown branch.
+      responses:
+        '200':
+          description: Rotated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rotated:
+                    type: integer
+                  cleaned:
+                    type: integer
+                    description: Expired keys removed
+                  jwksUrl:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/AuthNotFound'
+        '429':
+          description: Too many recent rotations (`AUTH_JWKS_ROTATE_LIMIT`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '409':
+          $ref: '#/components/responses/AuthStateConflict'
+        '502':
+          $ref: '#/components/responses/AuthCredentialUnusable'
+        '503':
+          $ref: '#/components/responses/AuthTenantUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}/branches/{branchSlug}/auth/oauth/{provider}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/BranchSlug'
+      - name: provider
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [github, google]
+    put:
+      tags:
+        - Auth
+      summary: Set Social Login Credentials
+      description: Save your own OAuth app's client ID and secret for the provider. The secret is write-only; it is stored encrypted and never returned. Requires the owner or admin role in the project's organization; anyone else gets the same 404 as an unknown branch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - clientId
+                - clientSecret
+              properties:
+                clientId:
+                  type: string
+                clientSecret:
+                  type: string
+                  writeOnly: true
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  provider:
+                    type: string
+                  clientId:
+                    type: string
+                  hasSecret:
+                    type: boolean
+                  updatedAt:
+                    type: string
+                    format: date-time
+                  callbackUrl:
+                    type: string
+                    description: Register this URL as the callback in your OAuth app
+        '400':
+          description: Invalid body (`AUTH_OAUTH_CREDENTIAL_INVALID` with a JSON `path`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/AuthNotFound'
+        '413':
+          description: Body too large
+        '409':
+          $ref: '#/components/responses/AuthStateConflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags:
+        - Auth
+      summary: Delete Social Login Credentials
+      description: Remove the provider's credentials. Disable the provider in the config first; otherwise the answer is 409. Requires the owner or admin role in the project's organization; anyone else gets the same 404 as an unknown branch.
+      responses:
+        '200':
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  provider:
+                    type: string
+                  deleted:
+                    type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Unknown branch, no access, or no credentials for this provider (`AUTH_OAUTH_CREDENTIAL_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '409':
+          description: The provider is still enabled (`AUTH_OAUTH_PROVIDER_ENABLED`), no sign-in method would be left (`AUTH_NO_LOGIN_METHOD`), or auth is being deleted (`AUTH_DELETING`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}/branches/{branchSlug}/auth/users:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/BranchSlug'
+    get:
+      tags:
+        - Auth
+      summary: List Auth Users
+      description: End users who signed up to the branch's auth service, newest first. Any member of the project's organization can call it.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          description: '`nextCursor` from the previous page'
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One page of users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  users:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                        email:
+                          type: string
+                        emailVerified:
+                          type: boolean
+                        createdAt:
+                          type: string
+                          format: date-time
+                        role:
+                          type: string
+                          nullable: true
+                        banned:
+                          type: boolean
+                          nullable: true
+                  nextCursor:
+                    type: string
+                    nullable: true
+        '400':
+          description: Invalid `limit` or `cursor`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/AuthNotFound'
+        '409':
+          $ref: '#/components/responses/AuthStateConflict'
+        '502':
+          $ref: '#/components/responses/AuthCredentialUnusable'
+        '503':
+          $ref: '#/components/responses/AuthTenantUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}/branches/{branchSlug}/auth/sessions/revoke:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/BranchSlug'
+    post:
+      tags:
+        - Auth
+      summary: Revoke All Sessions
+      description: Sign every end user of the branch out. Requires the owner or admin role in the project's organization; anyone else gets the same 404 as an unknown branch. Console only, calls made with an API key get 403 `CONSOLE_ONLY`, so a leaked key cannot sign everyone out.
+      responses:
+        '200':
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revoked:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Not available with an API key (`CONSOLE_ONLY`): do this in the Relyt One console. Returned before any access check.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                    enum: [CONSOLE_ONLY]
+        '404':
+          $ref: '#/components/responses/AuthNotFound'
+        '409':
+          $ref: '#/components/responses/AuthStateConflict'
+        '502':
+          $ref: '#/components/responses/AuthCredentialUnusable'
+        '503':
+          $ref: '#/components/responses/AuthTenantUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}/branches/{branchSlug}/auth/users/{userId}/sessions/revoke:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/BranchSlug'
+      - name: userId
+        in: path
+        required: true
+        description: End user `id` from List Auth Users
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags:
+        - Auth
+      summary: Revoke a User's Sessions
+      description: Sign one end user out of every device. Requires the owner or admin role in the project's organization; anyone else gets the same 404 as an unknown branch.
+      responses:
+        '200':
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revoked:
+                    type: integer
+        '400':
+          description: '`userId` is not a UUID (`AUTH_USER_ID_INVALID`)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Unknown branch, no access, or no such end user (`AUTH_USER_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '409':
+          $ref: '#/components/responses/AuthStateConflict'
+        '502':
+          $ref: '#/components/responses/AuthCredentialUnusable'
+        '503':
+          $ref: '#/components/responses/AuthTenantUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}/computes:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags:
+        - Computes
+      summary: List Computes
+      description: List the non-deleted computes of all non-deleted branches of a project, newest first, with live status and hosts.
+      parameters:
+        - name: compute
+          in: query
+          required: false
+          description: Only return the compute with this `id`
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Computes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Compute'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /projects/{id}/computes/{computeId}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/ComputeId'
+    get:
+      tags:
+        - Computes
+      summary: Get Compute
+      description: Get one compute with live status and hosts. If the live status cannot be fetched, the stored record is returned without hosts.
+      responses:
+        '200':
+          description: Compute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Compute'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags:
+        - Computes
+      summary: Delete Compute
+      description: |
+        Delete the compute node and mark the compute deleted. A node that is already gone counts as deleted.
+        If the node cannot be deleted, the compute is left unchanged and the call can be retried.
+        A compute used by the branch's managed auth (enabled or disabled) cannot be deleted (409); delete the branch instead.
+      responses:
+        '200':
+          description: Compute deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  computeId:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The branch's managed auth uses this compute (`code` = `AUTH_COMPUTE_IN_USE`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          description: The compute node could not be deleted (`code` = `COMPUTE_DELETE_UPSTREAM_FAILED`); nothing was changed, retry later
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /projects/{id}/computes/{computeId}/metrics:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/ComputeId'
+    post:
+      tags:
+        - Computes
+      summary: Get Compute Metrics (placeholder)
+      description: |
+        Placeholder endpoint: it checks access to the compute and echoes `metricType` and
+        `timeRange`, but the values in `data` are fixed sample numbers, not measurements of the
+        compute. Do not rely on them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - metricType
+              properties:
+                metricType:
+                  type: string
+                  description: Metric type label, echoed back
+                timeRange:
+                  type: string
+                  description: Time range label, echoed back (default `1h`)
+      responses:
+        '200':
+          description: Placeholder metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricsResponse'
+        '400':
+          description: metricType missing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /roles/{roleName}/change-password:
+    parameters:
+      - name: roleName
+        in: path
+        required: true
+        description: >-
+          Name of an existing Postgres role on the compute, URL-encoded (for example `relytdb_owner`, the owner
+          role every project starts with). At most 63 bytes (UTF-8). Names starting with `relyt_` are reserved
+          for the platform.
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 63
+    put:
+      tags:
+        - Roles
+      summary: Change Role Password
+      description: |
+        Set a new password for a Postgres role on a compute. You choose the password; it is not returned and
+        cannot be read back later, so keep it. Clients still using the old password can no longer sign in.
+
+        Building a connection string with a password, as command-line tools and scripts do:
+        1. `GET /projects/{id}/computes` and pick the compute: its `id` is the `computeSlug` for this call, and
+           its `host` is the Postgres host.
+        2. Generate a strong random password locally.
+        3. Call this operation with that password for the role you want to use (`relytdb_owner` unless you
+           created another role).
+        4. Build `postgresql://<role>:<password>@<host>/<database>?sslmode=require`, URL-encoding the role and
+           password. The default database is `relytdb`.
+
+        Requires a read-write API key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - computeSlug
+                - newPassword
+              properties:
+                computeSlug:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: >-
+                    Compute `id` (`relyt-...`) from `GET /projects/{id}/computes`. The compute must belong to a
+                    project you can access; otherwise the answer is 404.
+                newPassword:
+                  type: string
+                  format: password
+                  minLength: 1
+                  maxLength: 1024
+                  description: >-
+                    New password: a non-empty string of at most 1024 bytes (UTF-8). Any characters are allowed,
+                    including quotes, spaces and backslashes.
+            example:
+              computeSlug: relyt-abc123
+              newPassword: YOUR_NEW_PASSWORD
+      responses:
+        '200':
+          description: Password changed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    description: Acknowledgement from the compute; its fields are not part of this contract
+              example:
+                success: true
+                data: {}
+        '400':
+          description: >-
+            `computeSlug` or `newPassword` missing (no `code`), or a field of the wrong type or length:
+            `INVALID_PASSWORD`, `INVALID_COMPUTE_SLUG` or `INVALID_ROLE_NAME`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Password must be a non-empty string of at most 1024 bytes
+                code: INVALID_PASSWORD
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: >-
+            `API_KEY_READ_ONLY`: the API key is read-only (returned before any access check); or
+            `RESERVED_ROLE_NAME`: the role name starts with `relyt_`, which is reserved for the platform
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                    enum: [API_KEY_READ_ONLY, RESERVED_ROLE_NAME]
+        '404':
+          description: Unknown or deleted compute, or a compute in a project you cannot access (both give the same answer)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: >-
+            The password could not be changed on the compute (for example, the role does not exist there),
+            or the request body is not valid JSON. The message is generic; check the role name and retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /regions:
+    get:
+      tags:
+        - Regions
+      summary: List Regions
+      description: Regions a project can be created in. Use the `id` as `region` in `POST /projects`.
+      responses:
+        '200':
+          description: Regions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                    desc:
+                      type: string
+                      description: Display name
+
+  /user/api-keys:
+    get:
+      tags:
+        - User
+      summary: List API Keys
+      description: List your API keys, oldest first. Keys are masked. Each key shows its organization scope, access level, expiry and last use.
+      responses:
+        '200':
+          description: API keys
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ApiKey'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    post:
+      tags:
+        - User
+      summary: Create API Key
+      description: |
+        Create an API key. The response is the only time the full key is returned; store it.
+
+        When the request itself is made with an API key, the new key cannot be wider than that key:
+        same organization (any organization, or none, only if the calling key is not bound to one),
+        not read-write if the calling key is read-only, and not expiring later (a key that never expires
+        is later than any date). A wider key is refused with 403 `API_KEY_SCOPE_EXCEEDED`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  description: Key name (default `Default API Key`)
+                description:
+                  type: string
+                  description: Key description
+                organizationSlug:
+                  type: string
+                  nullable: true
+                  description: |
+                    Bind the key to this organization (its `id` as returned by `GET /organizations`); you must be a
+                    member. `null` = every organization you are a member of. Omitted = the scope of the caller: every
+                    organization, or the organization the calling API key is bound to.
+                access:
+                  type: string
+                  enum: [read, write]
+                  description: '`read` keys can only read (see API key limits above). Omitted = `write`, or the access level of the calling API key.'
+                expiresInDays:
+                  type: integer
+                  nullable: true
+                  enum: [30, 90, 365, null]
+                  description: |
+                    Days until the key expires; `null` = never. Omitted = 90 days, or the calling API key's expiry if that
+                    is sooner.
+      responses:
+        '200':
+          description: API key created; `key` holds the full key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKey'
+        '400':
+          description: Invalid caller identity, or an invalid `organizationSlug`, `access` or `expiresInDays`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: |
+            `API_KEY_SCOPE_EXCEEDED`: the new key would be wider than the calling API key (organization, access level
+            or expiry). A key bound to an organization gets this for any other `organizationSlug`. `API_KEY_READ_ONLY`:
+            the calling API key is read-only. Nothing is created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                    enum: [API_KEY_SCOPE_EXCEEDED, API_KEY_READ_ONLY]
+        '404':
+          description: '`organizationSlug` is not an organization you are a member of'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    delete:
+      tags:
+        - User
+      summary: Delete API Key
+      description: Delete one of your API keys. It stops working immediately.
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: API key `id`
+          schema:
+            type: string
+      responses:
+        '204':
+          description: API key deleted
+        '400':
+          description: id missing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ApiKeyReadOnly'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /agent/identity:
+    post:
+      tags:
+        - Agent
+      summary: Create an anonymous agent identity and database
+      description: |
+        For AI agents: no sign-in and no API key. Creates an anonymous Postgres project that expires
+        (`project.expires_at`) unless it is claimed, and returns an identity assertion. The assertion is
+        returned only in this response; exchange it at `POST /agent/token` for an access token.
+        Capabilities other than `postgres` are answered with `granted: false`, not an error.
+
+        Send an `Idempotency-Key` header to make retries safe: a repeated key creates no second project and
+        answers 409 `idempotent_replay` with the project id (the assertion is not returned again).
+        API keys and console sessions are not accepted on `/agent/*`. Answers 404 `not_enabled` where
+        the deployment has not enabled agent registration.
+
+        **Proof of work.** The first request (without `pow_solution`) answers 400 `pow_required` with a
+        `pow_challenge`, `difficulty_bits` and `expires_at`. Find a string `s` such that
+        `sha256(pow_challenge + ":" + s)` starts with at least `difficulty_bits` zero bits, then send the
+        same body again with `pow_challenge` and `pow_solution: s`. A challenge works once, until `expires_at`.
+        ```js
+        // c = the pow_required answer, body = your request body
+        const { createHash } = require("node:crypto")
+        const zeroBits = (d) => { let n = 0; for (const b of d) { if (b) return n + Math.clz32(b) - 24; n += 8 } return n }
+        let i = 0
+        while (zeroBits(createHash("sha256").update(`${c.pow_challenge}:${i}`).digest()) < c.difficulty_bits) i++
+        body.pow_challenge = c.pow_challenge; body.pow_solution = String(i)
+        ```
+        **Limits.** Each address and each network (IPv4 /24, IPv6 /48) can create a few databases per UTC day
+        (429 `rate_limited`); creation also pauses when overall demand is too high or the operator pauses it
+        (503 `anonymous_disabled`). Both answers carry `Retry-After` (seconds). A retry with the same
+        `Idempotency-Key` must solve a new challenge and counts against these limits again.
+      security: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            maxLength: 255
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, capabilities, source]
+              properties:
+                type:
+                  type: string
+                  enum: [anonymous]
+                capabilities:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: string
+                  description: Must include `postgres`
+                source:
+                  type: string
+                  maxLength: 64
+                  description: The calling client, for example `claude-code`
+                agent_name:
+                  type: string
+                  maxLength: 128
+                region:
+                  type: string
+                  description: A region `id` from `GET /regions`; defaults to the first region
+                pow_challenge:
+                  type: string
+                  maxLength: 512
+                  description: The `pow_challenge` from the `pow_required` answer
+                pow_solution:
+                  type: string
+                  maxLength: 128
+                  description: A solution of `pow_challenge` (see the description)
+      responses:
+        '201':
+          description: Identity created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  identity_assertion:
+                    type: string
+                    description: '`rla_...`; returned only once'
+                  project:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                        description: Project id (`obj-...`)
+                      branch_id:
+                        type: string
+                        description: Branch slug (`br-...`)
+                      expires_at:
+                        type: string
+                        format: date-time
+                  capabilities:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        granted:
+                          type: boolean
+                        reason:
+                          type: string
+        '400':
+          description: |
+            `invalid_request` or `capability_not_supported`; `pow_required` (no solution: solve the challenge in this
+            answer and resend); `pow_invalid` (wrong solution, expired, altered or already used challenge: request a new one)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/AgentError'
+                  - type: object
+                    properties:
+                      pow_challenge:
+                        type: string
+                        description: Only with `pow_required`
+                      difficulty_bits:
+                        type: integer
+                        description: Required leading zero bits of the hash
+                      expires_at:
+                        type: string
+                        format: date-time
+                      algorithm:
+                        type: string
+                        enum: [sha256-leading-zero-bits]
+        '404':
+          $ref: '#/components/responses/AgentNotFound'
+        '409':
+          description: '`idempotent_replay`: this Idempotency-Key was already used (no new project)'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/AgentError'
+                  - type: object
+                    properties:
+                      project:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+        '429':
+          description: '`rate_limited`: too many anonymous databases from this address or network today'
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentError'
+        '502':
+          $ref: '#/components/responses/AgentUpstreamFailed'
+        '503':
+          description: '`anonymous_disabled`: anonymous database creation is paused (overall limit reached or paused by the operator)'
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentError'
+
+  /agent/token:
+    post:
+      tags:
+        - Agent
+      summary: Exchange an identity assertion for an access token
+      description: |
+        `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` with the identity assertion. The access token
+        (`rlt_...`) is valid for `expires_in` seconds (15 minutes by default) and only for the identity's
+        project; there is no refresh token, exchange the assertion again. Form-encoded or JSON body.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/AgentTokenRequest'
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentTokenRequest'
+      responses:
+        '200':
+          description: Access token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token:
+                    type: string
+                  token_type:
+                    type: string
+                    enum: [Bearer]
+                  expires_in:
+                    type: integer
+                  scope:
+                    type: string
+                    description: '`project:<project id>`'
+        '400':
+          $ref: '#/components/responses/AgentBadRequest'
+        '401':
+          description: '`invalid_grant`: the assertion is unknown or revoked'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentError'
+        '409':
+          $ref: '#/components/responses/AgentProjectClaimed'
+        '410':
+          $ref: '#/components/responses/AgentProjectExpired'
+
+  /agent/projects/{id}/credentials:
+    get:
+      tags:
+        - Agent
+      summary: Connection strings of the agent's project
+      description: |
+        Needs `Authorization: Bearer <access token>` from `POST /agent/token`. A token only works for its own
+        project; any other project id answers 404. While the database is still starting the answer is 202
+        with `retry_after` seconds.
+      security:
+        - AgentTokenAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200':
+          description: Connection strings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  database_url:
+                    type: string
+                    description: Direct connection (`postgresql://...?sslmode=require`)
+                  database_url_pooled:
+                    type: string
+                    nullable: true
+                    description: Through the connection pooler
+                  expires_at:
+                    type: string
+                    format: date-time
+                  claim_state:
+                    type: string
+                    enum: [unclaimed]
+        '202':
+          description: The database is still being provisioned (the connection strings are only returned once the database and its owner role are ready); retry after `retry_after` seconds
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [provisioning]
+                  retry_after:
+                    type: integer
+        '401':
+          description: '`invalid_token`: missing, expired or revoked access token (API keys are not accepted)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentError'
+        '404':
+          $ref: '#/components/responses/AgentNotFound'
+        '409':
+          $ref: '#/components/responses/AgentProjectClaimed'
+        '410':
+          $ref: '#/components/responses/AgentProjectExpired'
+        '502':
+          description: '`upstream_failed`: the database endpoint could not be looked up (retry later), or the database was not provisioned within 10 minutes (create a new identity)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentError'
+        '503':
+          description: '`not_enabled`: credentials are not available on this deployment'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentError'
+
+  /agent/projects/{id}/claim:
+    post:
+      tags:
+        - Agent
+      summary: Create a claim link for the agent's project
+      description: |
+        Needs the agent access token. Returns a one-time claim code for a person to make this anonymous database
+        a regular project of their organization: open `verification_uri_complete` (or open `verification_uri`
+        and enter `user_code`), sign in, choose an organization where they are owner or admin, and confirm.
+        After the claim the database no longer expires, the agent's assertion and tokens stop working (401) and,
+        unless the person keeps the original connection string, the `relytdb_owner` password is rotated.
+
+        The code is valid for `expires_in` seconds (15 minutes by default) and only for one claim. Creating a new
+        code invalidates the previous one. The code is only returned in this response; poll
+        `GET /agent/projects/{id}/claim` every `interval` seconds with the `Relyt-Claim-Code` header.
+      security:
+        - AgentTokenAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200':
+          description: Claim code created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  verification_uri:
+                    type: string
+                    description: The claim page (`https://.../claim`)
+                  verification_uri_complete:
+                    type: string
+                    description: The claim page with the code filled in
+                  user_code:
+                    type: string
+                    description: 'The claim code in four groups (`XXXXX-XXXXX-XXXXX-XXXXX`); hyphens and case do not matter'
+                  expires_in:
+                    type: integer
+                    description: Seconds until the code expires
+                  interval:
+                    type: integer
+                    description: Suggested polling interval in seconds
+        '401':
+          description: '`invalid_token`: missing, expired or revoked access token (API keys are not accepted)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentError'
+        '404':
+          $ref: '#/components/responses/AgentNotFound'
+        '409':
+          $ref: '#/components/responses/AgentProjectClaimed'
+        '410':
+          $ref: '#/components/responses/AgentProjectExpired'
+    get:
+      tags:
+        - Agent
+      summary: Claim status of the agent's project
+      description: |
+        Authenticate with the agent access token, or with the claim code in the `Relyt-Claim-Code` header (the
+        agent loses its token once the project is claimed, so poll with the code). With the header, only the
+        code is checked: it must belong to this project, otherwise 404 `claim_not_found`. With the token, the
+        latest claim code of the project is reported.
+
+        `state`: `pending` (waiting for the person), `accepted` (claimed; the password rotation has not finished
+        yet), `reconciled` (claimed and done), `expired` (the code expired, was replaced, or the project can no
+        longer be claimed).
+      security:
+        - AgentTokenAuth: []
+        - {}
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - name: Relyt-Claim-Code
+          in: header
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+          description: The `user_code` from `POST /agent/projects/{id}/claim`
+      responses:
+        '200':
+          description: Claim status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state:
+                    type: string
+                    enum: [pending, accepted, reconciled, expired]
+                  expires_at:
+                    type: string
+                    format: date-time
+                    description: When the claim code expires (or expired)
+        '401':
+          description: '`invalid_token`: no claim code header and a missing, expired or revoked access token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentError'
+        '404':
+          description: '`claim_not_found`: no claim code for this project, or the code does not belong to it; `not_found`: unknown project'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentError'
+        '409':
+          $ref: '#/components/responses/AgentProjectClaimed'
+        '410':
+          $ref: '#/components/responses/AgentProjectExpired'
+
+  /agent/revoke:
+    post:
+      tags:
+        - Agent
+      summary: Revoke an identity assertion or an access token
+      description: |
+        RFC 7009. `token` is an identity assertion (`rla_...`, also revokes every access token issued from it)
+        or an access token (`rlt_...`). Always 200, whether or not the value existed.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/AgentRevokeRequest'
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentRevokeRequest'
+      responses:
+        '200':
+          description: Revoked (or did not exist)
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/AgentBadRequest'
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: x-api-key
+      description: Your API key
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: 'Your API key sent as `Authorization: Bearer <api key>` (not a JWT)'
+
+    AgentTokenAuth:
+      type: http
+      scheme: bearer
+      description: 'Agent access token (`rlt_...`) from `POST /agent/token`; only for `/agent/*`'
+  parameters:
+    OrganizationId:
+      name: id
+      in: path
+      required: true
+      description: Organization `id` as returned by this API (`org-...`)
+      schema:
+        type: string
+    ProjectId:
+      name: id
+      in: path
+      required: true
+      description: Project `id` as returned by this API (`obj-...`)
+      schema:
+        type: string
+    BranchSlug:
+      name: branchSlug
+      in: path
+      required: true
+      description: Branch `slug` (`br-...`) from `GET /projects/{id}/branches`, not the branch `id`
+      schema:
+        type: string
+    ComputeId:
+      name: computeId
+      in: path
+      required: true
+      description: Compute `id` as returned by `GET /projects/{id}/computes` (`relyt-...`); in branch responses this is the compute `slug`
+      schema:
+        type: string
+
+  headers:
+    RetryAfter:
+      description: Seconds to wait before retrying
+      schema:
+        type: integer
+        minimum: 1
+  responses:
+    AuthNotFound:
+      description: Unknown project or branch, no access (both give the same answer), or auth is not enabled for the branch (`AUTH_NOT_ENABLED`)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AuthError'
+    AuthStateConflict:
+      description: |
+        Auth is being deleted (`AUTH_DELETING`); or, for operations that need a ready tenant, it is still provisioning or
+        upgrading (`AUTH_NOT_READY`, retry after `Retry-After`); or the platform role in the database cannot be used
+        (`ROLE_UNTRUSTED`, `PLATFORM_ROLES_DRIFT`, `NEEDS_PROVISIONING`, `ROLE_SWITCH_FAILED`, `OWNER_UNREACHABLE`, with a `hint`)
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AuthError'
+    AuthTenantUnavailable:
+      description: The branch database is temporarily unavailable (`AUTH_TENANT_UNAVAILABLE`); retry after `Retry-After`
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AuthError'
+    AuthCredentialUnusable:
+      description: The platform credential for the branch database does not work (`CREDENTIAL_UNUSABLE`, detail in `kind`)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AuthError'
+    Unauthorized:
+      description: Missing, invalid, deleted or expired API key
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ApiKeyReadOnly:
+      description: '`API_KEY_READ_ONLY`: the API key is read-only and this operation changes something. Returned before any access check.'
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: string
+              code:
+                type: string
+                enum: [API_KEY_READ_ONLY]
+    NotFound:
+      description: Not found, or not accessible to you
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    AgentBadRequest:
+      description: '`invalid_request`, `invalid_grant` or `capability_not_supported`'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AgentError'
+    AgentNotFound:
+      description: '`not_found` (a project other than the token''s) or `not_enabled`'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AgentError'
+    AgentProjectExpired:
+      description: '`project_expired`'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AgentError'
+    AgentProjectClaimed:
+      description: '`project_claimed`: the project now belongs to a user; use their API key'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AgentError'
+    AgentUpstreamFailed:
+      description: '`upstream_failed`: the database could not be created; retry later'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AgentError'
+  schemas:
+    Organization:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Organization identifier (`org-...`)
+        name:
+          type: string
+        avatarUrl:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrganizationMember'
+        projects:
+          type: array
+          description: Non-deleted projects, each with `branches` and their `computes` (list and get only)
+          items:
+            $ref: '#/components/schemas/Project'
+        _count:
+          type: object
+          description: Only in `GET /organizations/{id}`
+          properties:
+            projects:
+              type: integer
+            members:
+              type: integer
+
+    OrganizationMember:
+      type: object
+      properties:
+        id:
+          type: string
+        role:
+          type: string
+          enum: [owner, admin, member]
+        createdAt:
+          type: string
+          format: date-time
+        user:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            email:
+              type: string
+
+    Project:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Project identifier (`obj-...`)
+        name:
+          type: string
+        status:
+          type: string
+          enum: [active, suspended, deleted, deleting]
+          description: "`deleting` = a delete is in progress (or failed midway and can be retried): the project is still listed, but no branch can be created in it"
+        region:
+          type: string
+        cloudProvider:
+          type: string
+        pgVersion:
+          type: integer
+          description: PostgreSQL major version
+        historyRetentionHours:
+          type: integer
+          nullable: true
+          description: History retention window in seconds; null when never set
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        organization:
+          type: object
+          description: Only in `GET /projects/{id}`. Its `id` is an internal value, not the organization `id` used in paths.
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+        branches:
+          type: array
+          description: In list and get responses. Branch `id` here is the branch slug; compute `id` is the compute identifier.
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              status:
+                type: string
+              isPrimary:
+                type: boolean
+              computes:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Compute'
+
+    CreatedProject:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Project identifier (`obj-...`)
+        name:
+          type: string
+        region:
+          type: string
+        cloudProvider:
+          type: string
+        pgVersion:
+          type: integer
+        status:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        branchSlug:
+          type: string
+          description: '`slug` of the primary branch (`br-...`)'
+
+    Branch:
+      type: object
+      description: Branch responses are not reshaped like other resources; besides the fields below they may carry internal fields, which clients should ignore.
+      properties:
+        id:
+          type: string
+          description: Internal branch identifier. Not accepted in paths.
+        slug:
+          type: string
+          description: Branch identifier for paths (`br-...`)
+        name:
+          type: string
+        status:
+          type: string
+          enum: [creating, active, suspended, deleted]
+        isPrimary:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        parentBranch:
+          type: object
+          nullable: true
+          properties:
+            name:
+              type: string
+            slug:
+              type: string
+        usage:
+          type: object
+          description: Usage summed over the branch's computes
+        computes:
+          type: array
+          items:
+            type: object
+            properties:
+              slug:
+                type: string
+                description: Compute identifier (`relyt-...`), the `computeId` in compute paths
+              name:
+                type: string
+              status:
+                type: string
+              computeType:
+                type: string
+                enum: [primary, replica]
+              host:
+                type: string
+                nullable: true
+              poolerHost:
+                type: string
+                nullable: true
+              usage:
+                type: object
+                nullable: true
+
+    CreatedBranch:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Internal branch identifier
+        name:
+          type: string
+        slug:
+          type: string
+          description: Branch identifier for paths (`br-...`)
+
+    Compute:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Compute identifier (`relyt-...`)
+        name:
+          type: string
+        status:
+          type: string
+          description: Live status (for example `CREATING`, `READY`); the stored status when the live one is unavailable
+        computeType:
+          type: string
+          enum: [primary, replica]
+        host:
+          type: string
+          nullable: true
+          description: Postgres host
+        poolerHost:
+          type: string
+          nullable: true
+          description: Connection pooler host
+        createdAt:
+          type: string
+          format: date-time
+        createUser:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            email:
+              type: string
+
+    MetricsResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            metricType:
+              type: string
+            timeRange:
+              type: string
+            timestamp:
+              type: string
+              format: date-time
+            data:
+              type: object
+              description: Fixed sample values (placeholder)
+              properties:
+                labels:
+                  type: array
+                  items:
+                    type: string
+                datasets:
+                  type: array
+                  items:
+                    type: object
+
+    Processing:
+      type: object
+      properties:
+        message:
+          type: string
+        status:
+          type: string
+
+    ApiKey:
+      type: object
+      properties:
+        id:
+          type: string
+          description: API key identifier
+        key:
+          type: string
+          description: Masked key (prefix...last4). Only the create response returns the full key, once.
+        name:
+          type: string
+        description:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        organizationSlug:
+          type: string
+          nullable: true
+          description: Organization the key is bound to (its `id` in `GET /organizations`); `null` = every organization you are a member of
+        organizationName:
+          type: string
+          nullable: true
+          description: Name of that organization; `null` when the key is not bound to one
+        access:
+          type: string
+          enum: [read, write]
+          description: '`read` = read-only key'
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the key stops working; `null` = never
+        lastUsedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Last time the key was used (updated at most once a minute); `null` = never used
+
+    AuthProviderSwitch:
+      type: object
+      required:
+        - enabled
+      properties:
+        enabled:
+          type: boolean
+    AuthConfig:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        status:
+          type: string
+          description: '`provisioning`, `ready`, `needs_upgrade` or `deleting`; whether auth is on is `enabled`'
+        authUrl:
+          type: string
+        jwksUrl:
+          type: string
+        trustedOrigins:
+          type: array
+          items:
+            type: string
+        allowedCallbackUrls:
+          type: array
+          items:
+            type: string
+        providers:
+          type: object
+          properties:
+            emailPassword:
+              $ref: '#/components/schemas/AuthProviderSwitch'
+            github:
+              $ref: '#/components/schemas/AuthSocialProvider'
+            google:
+              $ref: '#/components/schemas/AuthSocialProvider'
+        accessControl:
+          type: object
+          properties:
+            statements:
+              type: object
+            roles:
+              type: object
+        claimsVersion:
+          type: integer
+          description: Send it back as `expectedClaimsVersion` when updating
+        schemaVersion:
+          type: integer
+        betterAuthVersion:
+          type: string
+        configIssues:
+          type: array
+          description: Stored settings the auth service cannot use (they are shown as off or empty)
+          items:
+            type: string
+            enum: [providers, accessControl]
+    AuthSocialProvider:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        clientId:
+          type: string
+          nullable: true
+        hasSecret:
+          type: boolean
+        callbackUrl:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
+          nullable: true
+    AuthError:
+      type: object
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+          description: Machine-readable reason, for example `AUTH_CONFIG_CONFLICT`
+        path:
+          type: string
+          description: JSON path of the invalid field, for validation errors
+        hint:
+          type: string
+          description: What to do about it, for errors you can fix yourself
+        claimsVersion:
+          type: integer
+          description: Current config version, on `AUTH_CONFIG_CONFLICT`
+        provider:
+          description: The social provider(s) concerned
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+        kind:
+          type: string
+          description: Sub-reason, on `CREDENTIAL_UNUSABLE`
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Error message
+        code:
+          type: string
+          description: Machine-readable error code, when the operation defines one
+    AgentError:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              enum: [invalid_request, invalid_grant, invalid_token, not_found, project_expired, project_claimed, capability_not_supported, not_enabled, upstream_failed, provisioning, idempotent_replay, pow_required, pow_invalid, rate_limited, anonymous_disabled]
+            message:
+              type: string
+    AgentTokenRequest:
+      type: object
+      required: [grant_type, assertion]
+      properties:
+        grant_type:
+          type: string
+          enum: ['urn:ietf:params:oauth:grant-type:jwt-bearer']
+        assertion:
+          type: string
+          description: The identity assertion (`rla_...`)
+    AgentRevokeRequest:
+      type: object
+      required: [token]
+      properties:
+        token:
+          type: string
+        token_type_hint:
+          type: string

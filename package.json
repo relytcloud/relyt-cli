@@ -1,0 +1,53 @@
+{
+  "name": "relyt",
+  "version": "0.1.0",
+  "description": "Command-line interface for Relyt One: log in, create Postgres projects, pull connection strings into .env, configure the Relyt MCP server for AI coding tools, and create claimable databases for agents.",
+  "keywords": [
+    "relyt",
+    "postgres",
+    "database",
+    "cli",
+    "mcp",
+    "serverless"
+  ],
+  "license": "MIT",
+  "author": "Relyt",
+  "homepage": "https://github.com/relytcloud/relyt-cli#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/relytcloud/relyt-cli.git"
+  },
+  "bugs": {
+    "url": "https://github.com/relytcloud/relyt-cli/issues"
+  },
+  "type": "module",
+  "bin": {
+    "relyt": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "packageManager": "pnpm@10.18.1",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "tsc -p tsconfig.build.json && vitest run",
+    "typecheck": "tsc --noEmit -p .",
+    "gen": "node scripts/gen.mjs",
+    "gen:check": "node scripts/gen.mjs --check",
+    "scan": "node scripts/public-scan.mjs",
+    "prepublishOnly": "pnpm run build && pnpm run test"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
+  }
+}
