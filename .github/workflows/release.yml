@@ -1,10 +1,10 @@
-# Publishes relyt to npm when a version tag (v*) is pushed.
+# Publishes relytctl to npm when a version tag (v*) is pushed.
 # Authentication, in order of preference:
 #   1. npm trusted publishing (OIDC): register this repository and workflow file (release.yml) as a
-#      trusted publisher in the relyt package settings on npmjs.com. No secret is needed.
+#      trusted publisher in the relytctl package settings on npmjs.com. No secret is needed.
 #      Trusted publishing can only be configured once the package exists, so the very first version
-#      is published by hand by a maintainer of the relyt package.
-#   2. Fallback: a granular access token with publish rights on relyt only, stored as the
+#      is published by hand by a maintainer of the relytctl package.
+#   2. Fallback: a granular access token with publish rights on relytctl only, stored as the
 #      repository secret NPM_TOKEN. Leave the secret unset when trusted publishing is configured.
 name: Release
 
@@ -38,8 +38,8 @@ jobs:
         id: published
         run: |
           v="$(node -p 'require("./package.json").version')"
-          if npm view "relyt@$v" version >/dev/null 2>&1; then
-            echo "relyt@$v is already published; nothing to do"
+          if npm view "relytctl@$v" version >/dev/null 2>&1; then
+            echo "relytctl@$v is already published; nothing to do"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
       - run: pnpm run typecheck

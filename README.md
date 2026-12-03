@@ -1,10 +1,12 @@
-# relyt
+# relytctl
 
 Command-line interface for [Relyt One](https://relyt.one), the serverless Postgres platform.
 
 ```sh
-npx relyt --help
+npx relytctl --help
 ```
+
+The npm package is `relytctl`; it installs the command `relyt` (and the alias `relytctl`), so after `npm install -g relytctl` you can run `relyt --help`.
 
 Requires Node.js 20 or later. The CLI has no runtime dependencies.
 
@@ -12,16 +14,16 @@ Requires Node.js 20 or later. The CLI has no runtime dependencies.
 
 ```sh
 # 1. Save an API key (create one in the Relyt console)
-npx relyt login --api-key "$RELYT_API_KEY"
+npx relytctl login --api-key "$RELYT_API_KEY"
 
 # 2. Create a project and wait until it is ready; prints the connection string once
-npx relyt projects create --name my-app --wait
+npx relytctl projects create --name my-app --wait
 
 # 3. Write DATABASE_URL into ./.env (sets a new password for relytdb_owner)
-npx relyt env pull --yes
+npx relytctl env pull --yes
 
 # 4. Let your AI coding tool use the Relyt MCP server
-npx relyt init
+npx relytctl init
 ```
 
 ## Commands
@@ -132,8 +134,8 @@ the API URL (`https://relyt.one/api/v1` uses `https://mcp.relyt.one/mcp`); for a
 ### `new` (no account needed)
 
 ```sh
-npx relyt new            # writes ./.env
-npx relyt new --json     # also prints the connection strings
+npx relytctl new            # writes ./.env
+npx relytctl new --json     # also prints the connection strings
 ```
 
 Creates an anonymous Postgres database, meant for AI agents and quick experiments: no sign-up and no
