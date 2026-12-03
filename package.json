@@ -1,5 +1,5 @@
 {
-  "name": "relyt",
+  "name": "relytctl",
   "version": "0.1.0",
   "description": "Command-line interface for Relyt One: log in, create Postgres projects, pull connection strings into .env, configure the Relyt MCP server for AI coding tools, and create claimable databases for agents.",
   "keywords": [
@@ -22,7 +22,8 @@
   },
   "type": "module",
   "bin": {
-    "relyt": "dist/cli.js"
+    "relyt": "dist/cli.js",
+    "relytctl": "dist/cli.js"
   },
   "files": [
     "dist"
